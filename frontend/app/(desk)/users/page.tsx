@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { PasswordField } from "@/components/PasswordField";
 import { useCurrentUser, useOrganizationScope } from "@/components/Shell";
 import { createUser, deleteUser, errorText, updateUser, users } from "@/lib/api";
 import type { DashboardRole, Organization, User } from "@/lib/types";
@@ -123,7 +124,7 @@ export default function UsersPage() {
         </label>
         <label className="block text-sm">
           Password
-          <input className="field mt-1" type="password" value={password} onChange={(event) => setPassword(event.target.value)} />
+          <PasswordField value={password} onChange={setPassword} autoComplete="new-password" />
         </label>
         <label className="block text-sm">
           Role
@@ -255,7 +256,17 @@ function EditUser({
       </label>
       <label className="block text-sm">
         New password
-        <input className="field mt-1" type="password" value={password} placeholder="Leave blank to keep the current password" onChange={(event) => setPassword(event.target.value)} />
+        <PasswordField
+          value={password}
+          onChange={setPassword}
+          autoComplete="new-password"
+          placeholder="Leave blank to keep the current password"
+        />
+        {actor.role === "super_admin" ? (
+          <span className="mt-1 block text-xs text-[var(--muted)]">
+            The current password cannot be shown. Type a new password to replace it, then use Show to check what you typed.
+          </span>
+        ) : null}
       </label>
       <label className="block text-sm">
         Role

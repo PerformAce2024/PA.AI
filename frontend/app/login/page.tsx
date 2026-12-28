@@ -3,6 +3,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { HowTo } from "@/components/HowTo";
+import { PasswordField } from "@/components/PasswordField";
 import { ApiError, ensureCsrf, errorText, login } from "@/lib/api";
 import type { Organization } from "@/lib/types";
 
@@ -65,11 +66,9 @@ export default function LoginPage() {
         </label>
         <label className="block text-sm">
           Password
-          <input
-            className="field mt-1"
-            type="password"
+          <PasswordField
             value={password}
-            onChange={(event) => setPassword(event.target.value)}
+            onChange={setPassword}
             autoComplete="current-password"
           />
         </label>

@@ -1,6 +1,11 @@
 .venv/
 .env
 .env.local
+.env.*
+!.env.example
+GOOGLE_SEARCH_CONSOLE.json
+*.pem
+credentials.json
 __pycache__/
 *.py[cod]
 .pytest_cache/
