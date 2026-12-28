@@ -2,6 +2,7 @@ import logging
 
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model, login, logout
+from django.db import transaction
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -47,7 +48,8 @@ from knowledge.services.ai import (
 from knowledge.services.asking import desk_evidence
 from knowledge.services.usage import analytics_payload, record_event
 from knowledge.services.processing import RetryInProgress, queue_retry
-from knowledge.services.uploads import store_documents
+from knowledge.services.estimates import approved_plan, cost_comparison, preview, save_approval
+from knowledge.services.uploads import content_hash, prepare_documents, store_documents
 
 logger = logging.getLogger(__name__)
 
@@ -252,12 +254,7 @@ class ProjectListView(PageMixin, APIView):
     def post(self, request):
         serializer = ProjectWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        project = Project.objects.create(owner=request.user, **serializer.validated_data)
-        ProjectMembership.objects.create(
-            project=project,
-            user=request.user,
-            role=ProjectMembership.Role.OWNER,
-        )
+        project = _create_project(request.user, serializer.validated_data)
         project = annotate_projects(Project.objects.filter(pk=project.pk)).get()
         record_event(request.user, UsageEvent.Action.PROJECT)
         return Response(ProjectSerializer(project, context={"request": request}).data, status=status.HTTP_201_CREATED)
@@ -359,6 +356,53 @@ class ProcessingFeedView(APIView):
         )
 
 
+def _create_project(user, fields):
+    project = Project.objects.create(owner=user, **fields)
+    ProjectMembership.objects.create(project=project, user=user, role=ProjectMembership.Role.OWNER)
+    return project
+
+
+def _documents(request):
+    return prepare_documents(request.FILES.getlist("files") or request.FILES.getlist("file"))
+
+
+class ImportEstimateView(APIView):
+    def post(self, request):
+        project_id = request.data.get("project_id")
+        project = None
+        if project_id is not None:
+            if not str(project_id).isdecimal():
+                raise ValidationError({"project_id": ["Select a project."]})
+            project = get_accessible_project(request.user, project_id)
+        return Response(preview(request.user, project, _documents(request)))
+
+
+class NewProjectImportView(APIView):
+    @transaction.atomic
+    def post(self, request):
+        documents = _documents(request)
+        plan = approved_plan(request.data, request.user, None, documents)
+        serializer = ProjectWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        project = _create_project(request.user, serializer.validated_data)
+        record_event(request.user, UsageEvent.Action.PROJECT)
+        return _import_response(request, project, documents, plan)
+
+
+def _import_response(request, project, documents, plan):
+    created, stored = store_documents(project, request.user, documents, plan, provider_for_request(request))
+    payload = [
+        {
+            "duplicate": item["duplicate"],
+            "document": DocumentSerializer(item["document"], context={"request": request}).data,
+        }
+        for item in stored
+    ]
+    if created:
+        record_event(request.user, UsageEvent.Action.UPLOAD)
+    return Response({"results": payload, "project_id": project.pk}, status=201 if created else 200)
+
+
 class DocumentListView(PageMixin, APIView):
     def get(self, request, project_id):
         project = get_accessible_project(request.user, project_id)
@@ -369,28 +413,9 @@ class DocumentListView(PageMixin, APIView):
 
     def post(self, request, project_id):
         project = get_accessible_project(request.user, project_id)
-        uploads = request.FILES.getlist("files")
-        if not uploads and request.FILES.get("file"):
-            uploads = [request.FILES["file"]]
-        created_any, stored = store_documents(
-            project,
-            request.user,
-            uploads,
-            provider=provider_for_request(request),
-        )
-        payload = [
-            {
-                "duplicate": item["duplicate"],
-                "document": DocumentSerializer(item["document"], context={"request": request}).data,
-            }
-            for item in stored
-        ]
-        if any(not item["duplicate"] for item in stored):
-            record_event(request.user, UsageEvent.Action.UPLOAD)
-        return Response(
-            {"results": payload},
-            status=status.HTTP_201_CREATED if created_any else status.HTTP_200_OK,
-        )
+        documents = _documents(request)
+        plan = approved_plan(request.data, request.user, project, documents)
+        return _import_response(request, project, documents, plan)
 
 
 class DocumentDetailView(APIView):
@@ -400,7 +425,8 @@ class DocumentDetailView(APIView):
             Document.objects.select_related("uploader", "project").filter(pk=document_id)
         ).get()
         return Response(
-            DocumentSerializer(document, include_markdown=True, context={"request": request}).data
+            {**DocumentSerializer(document, include_markdown=True, context={"request": request}).data,
+             "summary_cost": cost_comparison(document)}
         )
 
     def delete(self, request, document_id):
@@ -428,11 +454,32 @@ class DocumentSummaryView(APIView):
         return Response(SummarySerializer(summary).data)
 
 
-class DocumentRetryView(APIView):
+def _retry_input(request, document_id):
+    document = get_accessible_document(request.user, document_id)
+    if not can_review(request.user, document):
+        raise PermissionDenied("Only reviewers can retry a summary.")
+    if document.processing_status != Document.Status.FAILED:
+        raise ValidationError({"document": ["Only failed summaries can be retried."]})
+    return document, [(document.filename, document.markdown_text, content_hash(document.markdown_text))]
+
+
+class RetryEstimateView(APIView):
     def post(self, request, document_id):
-        document = get_accessible_document(request.user, document_id)
+        document, documents = _retry_input(request, document_id)
+        return Response(preview(request.user, document.project, documents, retry=document))
+
+
+class DocumentRetryView(APIView):
+    @transaction.atomic
+    def post(self, request, document_id):
+        Document.objects.select_for_update().filter(
+            pk=document_id, project__in=accessible_projects(request.user)
+        ).only("id").first()
+        document, documents = _retry_input(request, document_id)
+        plan = approved_plan(request.data, request.user, document.project, documents, retry=document)
         try:
             job = queue_retry(document, provider=provider_for_request(request))
+            save_approval(job, request.user, plan, 0)
         except RetryInProgress as exc:
             return Response({"detail": str(exc), "errors": {}}, status=status.HTTP_409_CONFLICT)
         document.refresh_from_db()

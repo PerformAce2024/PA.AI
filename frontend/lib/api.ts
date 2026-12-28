@@ -193,11 +193,50 @@ export function documents(projectId: number) {
   return api<Page<DocumentItem>>(`/api/projects/${projectId}/documents`);
 }
 
-export function uploadDocuments(projectId: number, files: File[]) {
+export type EstimateTotals = {
+  usd: string;
+  low: string;
+  high: string;
+  retry_usd: string;
+  input_tokens: number;
+  output_tokens: number;
+  calls: number;
+};
+
+export type ImportEstimate = {
+  quote: string;
+  model: string;
+  max_attempts: number;
+  total: EstimateTotals;
+  items: Array<EstimateTotals & { duplicate: "project" | "batch" | null; groups?: number; chunks?: number }>;
+};
+
+function fileBody(files: File[]) {
   const body = new FormData();
   files.forEach((file) => body.append("files", file));
-  return api<{ results: Array<{ duplicate: boolean; document: DocumentItem }> }>(
-    `/api/projects/${projectId}/documents`,
+  return body;
+}
+
+export function estimateImport(projectId: number | null, files: File[], signal: AbortSignal) {
+  const body = fileBody(files);
+  if (projectId !== null) body.append("project_id", String(projectId));
+  return api<ImportEstimate>("/api/imports/estimate", { method: "POST", body, signal });
+}
+
+export function uploadDocuments(
+  project: number | { name: string; description: string },
+  files: File[],
+  quote: string,
+) {
+  const body = fileBody(files);
+  body.append("quote", quote);
+  body.append("approve", "true");
+  if (typeof project !== "number") {
+    body.append("name", project.name);
+    body.append("description", project.description);
+  }
+  return api<{ project_id: number; results: Array<{ duplicate: boolean; document: DocumentItem }> }>(
+    typeof project === "number" ? `/api/projects/${project}/documents` : "/api/imports/new-project",
     { method: "POST", body },
   );
 }
@@ -210,8 +249,14 @@ export function documentSummary(id: number) {
   return api<Summary>(`/api/documents/${id}/summary`);
 }
 
-export function retryDocument(id: number) {
-  return api<{ detail: string; document: DocumentItem }>(`/api/documents/${id}/retry`, { method: "POST" });
+export function estimateRetry(id: number) {
+  return api<ImportEstimate>(`/api/documents/${id}/retry/estimate`, { method: "POST" });
+}
+
+export function retryDocument(id: number, quote: string) {
+  return api<{ detail: string; document: DocumentItem }>(`/api/documents/${id}/retry`, {
+    method: "POST", body: JSON.stringify({ quote, approve: true }),
+  });
 }
 
 export function deleteDocument(id: number) {

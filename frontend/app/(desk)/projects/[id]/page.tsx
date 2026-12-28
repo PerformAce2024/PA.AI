@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { confirmRetry } from "@/components/ImportCost";
 import { FormEvent, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { AnswerPoints } from "@/components/AnswerText";
@@ -60,15 +61,11 @@ export default function ProjectDetailPage() {
   }, [waiting, projectId]);
 
   async function onRetry(id: number) {
-    const started = new Date().toISOString();
     setError("");
-    setDocs((current) =>
-      current?.map((doc) =>
-        doc.id === id ? { ...doc, processing_status: "pending", safe_error: "", updated_at: started } : doc,
-      ) ?? current,
-    );
     try {
-      const result = await retryDocument(id);
+      const quote = await confirmRetry(id);
+      if (!quote) return;
+      const result = await retryDocument(id, quote);
       setDocs((current) => current?.map((doc) => (doc.id === id ? { ...doc, ...result.document } : doc)) ?? current);
     } catch (caught) {
       setError(errorText(caught, "Could not retry this document."));
@@ -199,7 +196,7 @@ export default function ProjectDetailPage() {
                   <span className="text-sm tabular-nums text-[var(--muted)]"><Elapsed since={doc.updated_at || doc.uploaded_at} /></span>
                 ) : null}
                 <StatusBadge status={doc.processing_status} />
-                {doc.processing_status === "failed" ? (
+                {doc.processing_status === "failed" && doc.permissions.retry ? (
                   <button className="rounded-lg border border-[var(--line)] px-2 py-1 text-sm" onClick={() => onRetry(doc.id)}>
                     Retry
                   </button>

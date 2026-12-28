@@ -168,9 +168,11 @@ ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 ANTHROPIC_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5")
 ANTHROPIC_TIMEOUT_SECONDS = float(os.environ.get("ANTHROPIC_TIMEOUT_SECONDS", "180"))
 ANTHROPIC_SDK_RETRIES = int(os.environ.get("ANTHROPIC_SDK_RETRIES", "2"))
-# Published list rates used only as an estimate. Override if Anthropic changes Sonnet 5 pricing.
-SONNET_INPUT_USD_PER_MILLION = float(os.environ.get("SONNET_INPUT_USD_PER_MILLION", "3"))
-SONNET_OUTPUT_USD_PER_MILLION = float(os.environ.get("SONNET_OUTPUT_USD_PER_MILLION", "15"))
+# Sonnet 5 standard USD per million tokens, checked 2026-12-28.
+# https://platform.claude.com/docs/en/about-claude/pricing
+CUSTOM_MODEL_PRICES = all(name in os.environ for name in ("SONNET_INPUT_USD_PER_MILLION", "SONNET_OUTPUT_USD_PER_MILLION"))
+SONNET_INPUT_USD_PER_MILLION = float(os.environ.get("SONNET_INPUT_USD_PER_MILLION", "2"))
+SONNET_OUTPUT_USD_PER_MILLION = float(os.environ.get("SONNET_OUTPUT_USD_PER_MILLION", "10"))
 
 MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_BYTES", str(1_500_000)))
 MAX_UPLOAD_FILES = int(os.environ.get("MAX_UPLOAD_FILES", "10"))

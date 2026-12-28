@@ -42,7 +42,7 @@ export function HowTo({ compact = false }: { compact?: boolean }) {
           <li>Select and copy the conversation.</li>
           <li>Open <Link className="underline" href="/upload">Upload chat history</Link>.</li>
           <li>Paste the conversation into the text area.</li>
-          <li>Preview it, remove anything you do not want, and submit it for processing.</li>
+          <li>Review the estimated summary cost. Edit or remove conversations, then choose Approve &amp; process or Cancel.</li>
         </ol>
         <p className="mt-2 text-[var(--muted)]">No file creation is required.</p>
       </section>

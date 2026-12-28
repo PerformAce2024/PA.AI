@@ -58,10 +58,14 @@ class KnowledgeApiTests(TestCase):
         return response.json()
 
     def upload(self, client, project_id, name="notes.md", content=NOTE, expected=201):
+        estimate = client.post("/api/imports/estimate/", {
+            "project_id": project_id, "files": SimpleUploadedFile(name, content.encode("utf-8")),
+        }, format="multipart")
+        self.assertEqual(estimate.status_code, 200, estimate.content)
         uploaded = SimpleUploadedFile(name, content.encode("utf-8"), content_type="text/markdown")
         response = client.post(
             f"/api/projects/{project_id}/documents/",
-            {"files": uploaded},
+            {"files": uploaded, "quote": estimate.json()["quote"], "approve": "true"},
             format="multipart",
         )
         self.assertEqual(response.status_code, expected, response.content)
@@ -197,7 +201,9 @@ class KnowledgeApiTests(TestCase):
         self.assertNotIn(SECRET, "\n".join(logs.output))
         self.assertIn("RuntimeError", document.safe_error)
 
-        retried = self.owner_client.post(f"/api/documents/{document_id}/retry/")
+        url = f"/api/documents/{document_id}/retry/"
+        estimate = self.owner_client.post(url + "estimate/").json()
+        retried = self.owner_client.post(url, {"quote": estimate["quote"], "approve": True}, format="json")
         self.assertEqual(retried.status_code, 200, retried.content)
         document.refresh_from_db()
         self.assertEqual(document.processing_status, Document.Status.PENDING)

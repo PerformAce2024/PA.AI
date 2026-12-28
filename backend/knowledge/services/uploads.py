@@ -3,11 +3,12 @@ import logging
 from pathlib import Path
 
 from django.conf import settings
-from django.db import IntegrityError, transaction
+from django.db import transaction
 from rest_framework.exceptions import ValidationError
 
 from knowledge.models import Document, ProcessingJob
 from knowledge.services.conversation import normalize_import
+from knowledge.services.estimates import save_approval
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +53,7 @@ def content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def store_documents(project, user, uploads, provider: str = "anthropic") -> tuple[bool, list[dict]]:
+def prepare_documents(uploads) -> list[tuple[str, str, str]]:
     if not uploads:
         raise ValidationError({"files": ["Add a conversation file or paste a conversation."]})
     if len(uploads) > settings.MAX_UPLOAD_FILES:
@@ -64,40 +65,24 @@ def store_documents(project, user, uploads, provider: str = "anthropic") -> tupl
         raise ValidationError(
             {"files": [f"That import contains {len(decoded)} conversations. Keep at most {settings.MAX_UPLOAD_FILES}."]}
         )
+    return [(name, text, content_hash(text)) for name, text in decoded]
+
+
+@transaction.atomic
+def store_documents(project, user, documents, plan, provider: str = "anthropic") -> tuple[bool, list[dict]]:
     results = []
     created_any = False
-    for filename, text in decoded:
-        digest = content_hash(text)
-        existing = Document.objects.filter(project=project, content_hash=digest).first()
-        if existing is not None:
-            results.append({"duplicate": True, "document": existing})
-            continue
-        try:
-            with transaction.atomic():
-                document = Document.objects.create(
-                    project=project,
-                    uploader=user,
-                    filename=filename,
-                    markdown_text=text,
-                    content_hash=digest,
-                    processing_status=Document.Status.PENDING,
-                )
-                ProcessingJob.objects.create(
-                    document=document,
-                    ai_provider=provider,
-                    status=ProcessingJob.Status.QUEUED,
-                    max_attempts=settings.JOB_MAX_ATTEMPTS,
-                )
-        except IntegrityError:
-            document = Document.objects.get(project=project, content_hash=digest)
-            results.append({"duplicate": True, "document": document})
-            continue
-        created_any = True
-        logger.info(
-            "queued document %s project %s bytes %s",
-            document.id,
-            project.id,
-            len(text.encode("utf-8")),
+    for index, (filename, text, digest) in enumerate(documents):
+        document, created = Document.objects.get_or_create(
+            project=project, content_hash=digest,
+            defaults={"uploader": user, "filename": filename, "markdown_text": text},
         )
-        results.append({"duplicate": False, "document": document})
+        if created:
+            job = ProcessingJob.objects.create(
+                document=document, ai_provider=provider, max_attempts=settings.JOB_MAX_ATTEMPTS,
+            )
+            save_approval(job, user, plan, index)
+            created_any = True
+            logger.info("queued document %s project %s bytes %s", document.id, project.id, len(text.encode("utf-8")))
+        results.append({"duplicate": not created, "document": document})
     return created_any, results

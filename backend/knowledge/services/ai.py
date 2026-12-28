@@ -9,6 +9,7 @@ Markdown summaries and answers use Claude Sonnet 5 through the Anthropic API.
 
 import logging
 from collections.abc import Callable
+from contextlib import contextmanager
 from contextvars import ContextVar
 
 from django.conf import settings
@@ -19,6 +20,13 @@ from knowledge.services.validation import validate_answer, validate_summary
 
 logger = logging.getLogger(__name__)
 
+SUMMARY_MAX_OUTPUT = 4096
+MERGE_INSTRUCTIONS = (
+    "Combine these partial summaries into one summary. "
+    "Do not add facts that are absent from the partial summaries and passages. "
+    "Keep proposed work out of completed_work.\n\n"
+    "Partial summaries:\n"
+)
 SUMMARY_INSTRUCTIONS = """You extract a knowledge summary from passages of an uploaded Markdown document.
 
 Rules:
@@ -58,6 +66,18 @@ class JobLost(Exception):
 
 
 _usage_bucket: ContextVar[list | None] = ContextVar("ai_usage_bucket", default=None)
+
+
+_usage_observer = ContextVar("summary_usage_observer", default=None)
+
+
+@contextmanager
+def observe_usage(callback):
+    token = _usage_observer.set(callback)
+    try:
+        yield
+    finally:
+        _usage_observer.reset(token)
 
 
 def build_client(provider=None):
@@ -122,6 +142,9 @@ def _parse(client, heartbeat: Callable[[], None] | None, **kwargs):
             int(getattr(usage, "input_tokens", 0) or 0),
             int(getattr(usage, "output_tokens", 0) or 0),
         ))
+        observer = _usage_observer.get()
+        if observer:
+            observer(*bucket[-1])
     return response
 
 
@@ -205,7 +228,7 @@ def _request_summary(client, passages: list[Passage], heartbeat: Callable[[], No
         client,
         heartbeat,
         model=_model_name(client),
-        max_tokens=4096,
+        max_tokens=SUMMARY_MAX_OUTPUT,
         system=SUMMARY_INSTRUCTIONS,
         messages=[{"role": "user", "content": "Passages:\n" + _render_passages(passages)}],
         output_format=SummaryExtraction,
@@ -217,28 +240,18 @@ def _request_summary(client, passages: list[Passage], heartbeat: Callable[[], No
 
 def _request_merge(client, partials: list[SummaryExtraction], passages: list[Passage], heartbeat: Callable[[], None] | None = None) -> SummaryExtraction:
     partial_text = "\n\n".join(item.model_dump_json() for item in partials)
-    catalog = _render_passages(passages)
-    # The merge sees the same passages when they fit. Partial summaries are
-    # evidence already extracted from those passages, not new sources.
-    if len(catalog) > 80000:
-        catalog = "\n".join(
-            f"[passage_id={passage.passage_id} lines={passage.start_line}-{passage.end_line} heading={passage.heading or '(none)'}]"
-            for passage in passages
-        )
+    catalog = merge_catalog(passages)
     response = _parse(
         client,
         heartbeat,
         model=_model_name(client),
-        max_tokens=4096,
+        max_tokens=SUMMARY_MAX_OUTPUT,
         system=SUMMARY_INSTRUCTIONS,
         messages=[
             {
                 "role": "user",
                 "content": (
-                    "Combine these partial summaries into one summary. "
-                    "Do not add facts that are absent from the partial summaries and passages. "
-                    "Keep proposed work out of completed_work.\n\n"
-                    f"Partial summaries:\n{partial_text}\n\n"
+                    f"{MERGE_INSTRUCTIONS}{partial_text}\n\n"
                     f"Passages:\n{catalog}"
                 ),
             }
@@ -248,6 +261,18 @@ def _request_merge(client, partials: list[SummaryExtraction], passages: list[Pas
     if response.parsed_output is None:
         raise AIResultError("The model returned no structured summary.")
     return response.parsed_output
+
+
+def merge_catalog(passages: list[Passage]) -> str:
+    catalog = _render_passages(passages)
+    # The merge sees the same passages when they fit. Partial summaries are
+    # evidence already extracted from those passages, not new sources.
+    if len(catalog) > 80000:
+        catalog = "\n".join(
+            f"[passage_id={passage.passage_id} lines={passage.start_line}-{passage.end_line} heading={passage.heading or '(none)'}]"
+            for passage in passages
+        )
+    return catalog
 
 
 def _groups(passages: list[Passage], limit: int) -> list[list[Passage]]:

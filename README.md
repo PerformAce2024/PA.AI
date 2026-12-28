@@ -78,6 +78,16 @@ Markdown summaries and answers use Claude Sonnet 5 through `ANTHROPIC_API_KEY` a
 
 Search and the stored Markdown stay available when the model is not. Asking returns a clear unavailable state if the API key is missing, and an insufficient-evidence answer when the uploads do not support the question.
 
+## Import cost approval
+
+Preview paste or select files to get a USD estimate before processing. The browser sends the edited drafts to authenticated Django for normalization, project-scoped duplicate checks and local token estimation. The preview endpoint does not persist drafts or call Anthropic. Cancel discards the preview. Only approval creates a project, documents and jobs in this flow.
+
+- POST multipart files to `/api/imports/estimate/` with an existing `project_id` or omit it for a new project. Each file and the combined total include the planned calls, input/output tokens, a heuristic price range and the effect of repeating all job attempts.
+- Within 15 minutes, send the same files, signed `quote` and `approve=true` to `/api/projects/{id}/documents/` or `/api/imports/new-project/` with a new project name. A 409 requires a fresh preview. A failed document uses `/api/documents/{id}/retry/estimate/` followed by approval at `/api/documents/{id}/retry/`.
+- Run migrations before starting the updated worker. Jobs without matching approvals fail closed and require a fresh retry. Question answering is unchanged.
+- The configured Sonnet 5 prices default to $2 input and $10 output per million tokens. Override both `SONNET_INPUT_USD_PER_MILLION` and `SONNET_OUTPUT_USD_PER_MILLION` together when changing pricing. This estimator assumes standard, uncached requests.
+- A quote is approximate and does not cap charges. The document page compares approved totals with the cost of returned usage, including failed attempts that returned tokens. Timeouts or parsing errors without usage cannot be priced. Recent successful first-attempt jobs in the same project adjust input and output estimates separately for single-group and merged summaries. Removing a document unlinks its cost records and removes it from calibration.
+
 ## Keyword retrieval
 
 Search uses PostgreSQL full-text search over passage text, headings, and summary text. If that finds nothing, the same request falls back to a plain case-insensitive text match. Results can be limited to one project and include the filename, date, snippet, and a link to the source lines.
@@ -114,7 +124,7 @@ Optional live smoke test, using a tiny synthetic passage rather than your docume
 - Summaries and answers require the worker or the ask request to reach Claude Sonnet 5. Keyword search does not.
 - Very large files are summarized in groups and then merged. They are not silently truncated, but a group can still fail if the model call times out.
 - Asking uses the top keyword passages, not every passage in the project.
-- Retrying a completed or failed document replaces the generated summary and marks it unreviewed.
+- Only failed documents can be retried. Reviewers approve a fresh cost estimate before retrying.
 - The dev servers are for this prototype. They are not a production deployment.
 - The app stores text and sends relevant excerpts as context. It does not train Claude or keep a memory between requests.
 

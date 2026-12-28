@@ -143,7 +143,7 @@ class DocumentSerializer(serializers.ModelSerializer):
     def get_permissions(self, obj):
         user = self.context["request"].user
         allowed = can_review(user, obj)
-        return {"review": allowed, "delete": can_delete(user, obj), "retry": True}
+        return {"review": allowed, "delete": can_delete(user, obj), "retry": allowed and obj.processing_status == Document.Status.FAILED}
 
 
 class EvidenceItemSerializer(serializers.Serializer):

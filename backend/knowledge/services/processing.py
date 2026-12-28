@@ -9,9 +9,9 @@ from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
 
-from knowledge.models import Document, DocumentChunk, DocumentSummary, ProcessingJob, SummaryReview
+from knowledge.models import Document, DocumentChunk, DocumentSummary, ProcessingJob, SummaryCost, SummaryReview, UsageEvent
 from knowledge.retrieval.base import Passage
-from knowledge.services.ai import AIResultError, AIUnavailable, JobLost, summarize_passages
+from knowledge.services.ai import AIResultError, AIUnavailable, JobLost, begin_usage, observe_usage, summarize_passages, usage_totals
 from knowledge.services.chunking import split_markdown
 from knowledge.services.schemas import SECTION_FIELDS
 from knowledge.services.validation import search_text_for
@@ -142,6 +142,18 @@ def execute_claimed_job(job: ProcessingJob, owner: str) -> str:
     project_id = document.project_id
     uploaded_at = document.uploaded_at
     text = document.markdown_text
+    from knowledge.services.estimates import fingerprint, policy, record_response
+    from knowledge.services.uploads import content_hash
+    from knowledge.services.usage import record_event
+
+    cost = SummaryCost.objects.filter(job=job).select_related("approved_by").first()
+    if (
+        not cost or cost.estimate["policy"] != policy()
+        or cost.estimate["fingerprint"] != fingerprint(filename, content_hash(text))
+        or job.max_attempts > settings.JOB_MAX_ATTEMPTS
+    ):
+        return mark_failure(job.id, owner, "A fresh cost approval is required. Preview a retry.", give_up=True)
+
     passages = passages_for_document(
         document_id=document_id,
         project_id=project_id,
@@ -159,16 +171,10 @@ def execute_claimed_job(job: ProcessingJob, owner: str) -> str:
         if not updated:
             raise JobLost("The processing lease was lost.")
 
+    begin_usage()
     try:
-        payload = summarize_passages(passages, heartbeat=heartbeat, provider=job.ai_provider)
-        from knowledge.models import UsageEvent
-        from knowledge.services.usage import record_event
-
-        record_event(
-            document.uploader,
-            UsageEvent.Action.SUMMARIZE,
-            model=payload.get("model_name") or "",
-        )
+        with observe_usage(lambda incoming, outgoing: record_response(cost, incoming, outgoing)):
+            payload = summarize_passages(passages, heartbeat=heartbeat, provider=job.ai_provider)
     except JobLost:
         logger.info("job %s lost its lease", job.id)
         return "lost"
@@ -186,6 +192,11 @@ def execute_claimed_job(job: ProcessingJob, owner: str) -> str:
                 exc.__class__.__name__,
             )
         return mark_failure(job.id, owner, safe_error_message(exc))
+    finally:
+        # Include successful groups even if a later merge or validation failed.
+        tokens = usage_totals()
+        if any(tokens):
+            record_event(cost.approved_by, UsageEvent.Action.SUMMARIZE, model=cost.model, tokens=tokens)
     try:
         return commit_success(
             job_id=job.id,

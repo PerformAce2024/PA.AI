@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { confirmRetry, usd } from "@/components/ImportCost";
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { useRouter } from "next/navigation";
@@ -77,11 +78,11 @@ export default function DocumentPage() {
 
   async function onRetry() {
     if (!doc) return;
-    const started = new Date().toISOString();
     setError("");
-    setDoc({ ...doc, processing_status: "pending", safe_error: "", updated_at: started });
     try {
-      const result = await retryDocument(doc.id);
+      const quote = await confirmRetry(doc.id);
+      if (!quote) return;
+      const result = await retryDocument(doc.id, quote);
       setDoc(result.document);
     } catch (caught) {
       setError(errorText(caught, "Could not retry this document."));
@@ -123,7 +124,7 @@ export default function DocumentPage() {
         <div className="flex items-center gap-2">
           {waiting ? <span className="text-sm tabular-nums text-[var(--muted)]"><Elapsed since={doc.updated_at || doc.uploaded_at} /></span> : null}
           <StatusBadge status={doc.processing_status} />
-          {doc.processing_status === "failed" ? (
+          {doc.processing_status === "failed" && doc.permissions.retry ? (
             <button className="rounded-lg border border-[var(--line)] px-3 py-1" onClick={onRetry}>Retry</button>
           ) : null}
           {doc.permissions.delete ? (
@@ -139,6 +140,18 @@ export default function DocumentPage() {
       {error ? <p className="text-[var(--clay)]">{error}</p> : null}
       {doc.safe_error ? <p className="rounded-xl bg-[#f8e6e1] px-3 py-2 text-sm text-[var(--clay)]">{doc.safe_error}</p> : null}
       {waiting ? <p className="text-sm text-[var(--muted)]">Processing is still running. This page checks again every few seconds.</p> : null}
+
+      {doc.summary_cost && (
+        <div className="rounded-xl bg-[#ebf6f0] px-4 py-3 text-sm">
+          <strong>Summary cost · USD</strong>
+          <p>Approved estimate {usd(doc.summary_cost.estimated_usd)}
+            {doc.summary_cost.recorded_usd !== null
+              ? ` · Recorded ${usd(doc.summary_cost.recorded_usd)} across ${doc.summary_cost.recorded_calls} model responses`
+              : " · No usage reported yet"}
+          </p>
+          <p className="text-xs text-[var(--muted)]">Includes retries. Recorded cost uses returned token counts at the approved rates.</p>
+        </div>
+      )}
 
       <Panel title="Summary">
         {summaryMissing && !summary ? <p className="text-[var(--muted)]">{summaryMissing}</p> : null}

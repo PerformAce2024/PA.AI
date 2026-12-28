@@ -120,6 +120,12 @@ export type DocumentItem = {
   chunk_count: number;
   permissions: { review: boolean; delete: boolean; retry: boolean };
   markdown_text?: string;
+  summary_cost?: {
+    estimated_usd: string;
+    recorded_usd: string | null;
+    difference_usd: string | null;
+    recorded_calls: number;
+  } | null;
 };
 
 export type EvidenceItem = {

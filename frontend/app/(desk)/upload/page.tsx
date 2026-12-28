@@ -1,10 +1,11 @@
 "use client";
 
-import { DragEvent, FormEvent, Suspense, useEffect, useState } from "react";
+import { DragEvent, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useOrganizationScope } from "@/components/Shell";
-import { createProject, errorText, projects, uploadDocuments } from "@/lib/api";
+import { CostOverview, FileCost, useEstimate, usd } from "@/components/ImportCost";
+import { ApiError, errorText, projects, uploadDocuments } from "@/lib/api";
 import { MAX_IMPORT_BYTES, MAX_IMPORT_FILES, prepareImport, type PreparedConversation } from "@/lib/conversation";
 import type { Project } from "@/lib/types";
 
@@ -37,6 +38,18 @@ function UploadForm() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [slow, setSlow] = useState(false);
+  const previewRef = useRef<HTMLElement>(null);
+  const [reading, setReading] = useState(false);
+  const [imported, setImported] = useState<number | null>(null);
+  const files = useMemo(() => drafts.map(
+    (draft) => new File([draft.markdown], draft.filename, { type: "text/markdown" }),
+  ), [drafts, scope]);
+  const tooMany = files.length > MAX_IMPORT_FILES;
+  const issue = tooMany ? "Remove extra conversations to see the cost."
+    : files.some((file) => file.size > MAX_IMPORT_BYTES) ? "Edit oversized conversations to fit the upload limit."
+    : drafts.some((draft) => !draft.markdown.trim()) ? "Remove or restore empty conversations."
+    : "";
+  const { estimate, error: estimateError, refresh } = useEstimate(files, projectId, issue);
 
   useEffect(() => {
     if (!busy) {
@@ -63,6 +76,7 @@ function UploadForm() {
   }, [requested, scope]);
 
   function addDrafts(prepared: PreparedConversation[]) {
+    requestAnimationFrame(() => previewRef.current?.scrollIntoView({ block: "start" }));
     setDrafts((current) => [...current, ...withUniqueNames(current, prepared)]);
   }
 
@@ -71,6 +85,7 @@ function UploadForm() {
     if (!incoming.length) return;
     setError("");
     setMessage("");
+    setReading(true);
     const problems: string[] = [];
     const prepared: PreparedConversation[] = [];
     for (const file of incoming) {
@@ -82,6 +97,7 @@ function UploadForm() {
     }
     if (prepared.length) addDrafts(prepared);
     setError(problems.join(" "));
+    setReading(false);
   }
 
   function addPaste() {
@@ -106,88 +122,64 @@ function UploadForm() {
 
   function onDrop(event: DragEvent<HTMLLabelElement>) {
     event.preventDefault();
+    if (busy || reading) return;
     setDragging(false);
     void addFiles(event.dataTransfer.files);
   }
 
-  async function onSubmit(event: FormEvent) {
-    event.preventDefault();
+  function cancelImport() {
+    setDrafts([]);
+    setError("");
+    setMessage("");
+    setPaste("");
+  }
+
+  async function approve() {
+    if (!estimate || !estimate.total.calls || busy || reading) return;
     const creating = projectId === NEW_PROJECT;
-    if (!creating && !projectId) {
-      setError("Choose a project, or create a new one.");
-      return;
-    }
-    if (creating && !projectName.trim()) {
+    const name = projectName.trim();
+    if (creating && !name) {
       setError("Enter a name for the new project.");
-      return;
-    }
-    if (!drafts.length) {
-      setError("Add a file or paste a conversation, then preview it.");
-      return;
-    }
-    if (drafts.length > MAX_IMPORT_FILES) {
-      setError(`Import at most ${MAX_IMPORT_FILES} conversations at once. Remove the ones you do not need.`);
-      return;
-    }
-    const oversized = drafts.find((draft) => new Blob([draft.markdown]).size > MAX_IMPORT_BYTES);
-    if (oversized) {
-      setError(`${oversized.filename} is larger than ${Math.round(MAX_IMPORT_BYTES / 1000)} KB. Edit it down or split it.`);
-      return;
-    }
-    const empty = drafts.find((draft) => !draft.markdown.trim());
-    if (empty) {
-      setError(`${empty.filename} is empty. Restore the conversation or remove it.`);
       return;
     }
     setBusy(true);
     setError("");
     setMessage("");
     try {
-      let targetId = Number(projectId);
-      let targetName = items?.find((item) => String(item.id) === projectId)?.name || "this project";
-      if (creating) {
-        targetName = projectName.trim();
-        const created = await createProject(targetName, projectDescription.trim());
-        targetId = created.id;
-        setItems((current) => [created, ...(current || [])]);
-        setProjectId(String(created.id));
-        setProjectName("");
-        setProjectDescription("");
-      }
-      const files = drafts.map(
-        (draft) => new File([draft.markdown], draft.filename, { type: "text/markdown" }),
-      );
-      const result = await uploadDocuments(targetId, files);
+      const target = creating ? { name, description: projectDescription.trim() } : Number(projectId);
+      const result = await uploadDocuments(target, files, estimate.quote);
       const duplicates = result.results.filter((entry) => entry.duplicate).length;
       const stored = result.results.length - duplicates;
-      setMessage(
-        duplicates
-          ? `Imported ${stored} of ${files.length} conversation(s) into ${targetName}. ${duplicates} matched an existing document.`
-          : `Imported ${stored} conversation(s) into ${targetName}. Claude Sonnet 5 will summarize them next.`,
-      );
+      setImported(result.project_id);
+      setMessage(`Imported ${stored} of ${files.length} conversations. ${duplicates} duplicates skipped.`);
       setDrafts([]);
+      if (creating) {
+        setProjectId(String(result.project_id));
+        setProjectName("");
+        setProjectDescription("");
+        projects().then((page) => setItems(page.results)).catch(() => setProjectId(NEW_PROJECT));
+      }
     } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 409) refresh();
       setError(errorText(caught, "Import failed."));
     } finally {
       setBusy(false);
     }
   }
 
-  const tooMany = drafts.length > MAX_IMPORT_FILES;
-
   return (
     <div className="max-w-3xl">
       <p className="eyebrow">Chat history</p>
       <h1 className="page-title">Import a conversation</h1>
       <p className="mt-2 text-[var(--muted)]">
-        Paste a chat or upload Markdown, text, or a ChatGPT or Claude JSON export. Check the preview, remove anything you do not want, then send it for summary.
+        Paste a chat or upload Markdown, text, or a ChatGPT or Claude JSON export. Preview checks cost and duplicates on this server. Nothing is saved or sent to Claude until you approve.
       </p>
       <p className="mt-2 text-sm text-[var(--muted)]">
         <Link className="underline" href="/guide">How to import your AI conversations</Link>
       </p>
-      {error ? <p className="mt-4 rounded-xl bg-[#f8e6e1] px-3 py-2 text-sm text-[var(--clay)]">{error}</p> : null}
-      {message ? <p className="mt-4 rounded-xl bg-[#e5f4ef] px-3 py-2 text-sm text-[var(--teal)]">{message}</p> : null}
-      <form className="mt-6 space-y-5" onSubmit={onSubmit}>
+      {error && !drafts.length ? <p className="mt-4 rounded-xl bg-[#f8e6e1] px-3 py-2 text-sm text-[var(--clay)]">{error}</p> : null}
+      {message ? <p className="mt-4 rounded-xl bg-[#e5f4ef] px-3 py-2 text-sm text-[var(--teal)]">{message} {imported && <Link className="underline" href={`/projects/${imported}`}>View project</Link>}</p> : null}
+      <fieldset disabled={busy || reading} className="mt-6 min-w-0 space-y-5">
         <section className="card p-5">
           <label className="block text-sm">
             Project
@@ -261,7 +253,7 @@ function UploadForm() {
           )}
         </section>
 
-        <section className="space-y-3">
+        <section ref={previewRef} className="scroll-mt-4 space-y-3">
           <div className="flex flex-wrap items-end justify-between gap-2">
             <div>
               <h2 className="text-xl">Preview</h2>
@@ -271,7 +263,14 @@ function UploadForm() {
               </p>
             </div>
           </div>
-          {drafts.map((draft) => (
+          {drafts.length > 0 && (
+            <div aria-live="polite">
+              {estimate ? <CostOverview estimate={estimate} /> : estimateError ? (
+                <p className="text-sm text-[var(--clay)]">{estimateError} {!issue && <button type="button" className="underline" onClick={refresh}>Try again</button>}</p>
+              ) : <p className="text-sm text-[var(--muted)]">Estimating cost and checking for duplicates…</p>}
+            </div>
+          )}
+          {drafts.map((draft, index) => (
             <article key={draft.id} className="card p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
@@ -299,6 +298,7 @@ function UploadForm() {
                   </button>
                 </div>
               </div>
+              {estimate && <FileCost item={estimate.items[index]} />}
               {draft.editing ? (
                 <textarea
                   aria-label="Edit conversation"
@@ -310,7 +310,7 @@ function UploadForm() {
                   }}
                 />
               ) : (
-                <pre aria-label="Conversation preview" className="mt-3 max-h-56 overflow-auto whitespace-pre-wrap rounded-xl bg-[#f6f3ec] px-3 py-3 text-sm text-[var(--ink)]">
+                <pre aria-label="Conversation preview" className="mt-3 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-[#f6f3ec] px-3 py-3 text-sm text-[var(--ink)]">
                   {draft.markdown.length > EDITOR_LIMIT
                     ? `${draft.markdown.slice(0, 1800)}\n\n… ${draft.markdown.length.toLocaleString()} characters kept. Press Edit to change the full conversation.`
                     : draft.markdown}
@@ -320,15 +320,23 @@ function UploadForm() {
           ))}
         </section>
 
-        <button className="btn btn-primary" type="submit" disabled={busy || !projectId || drafts.length === 0 || tooMany}>
-          {busy ? "Importing…" : projectId === NEW_PROJECT ? "Create project and import" : "Import and summarize"}
-        </button>
-        {slow ? (
-          <p className="text-sm text-[var(--muted)]">
-            This conversation is short. The wait is the free server waking up, not the length of the chat. Saving it does not send the whole chat to the model first.
-          </p>
-        ) : null}
-      </form>
+        {drafts.length > 0 && (
+          <div className="space-y-2">
+            {projectId === NEW_PROJECT && !projectName.trim() && <p className="text-sm text-[var(--muted)]">Enter a project name above to approve.</p>}
+            <div className="flex flex-wrap items-center gap-2">
+              {estimate?.total.calls !== 0 && (
+                <button className="btn btn-primary" type="button" onClick={approve}
+                  disabled={!estimate || busy || reading || (projectId === NEW_PROJECT && !projectName.trim())}>
+                  {busy ? "Importing…" : estimate ? `Approve & process · ~${usd(estimate.total.usd)}` : "Approve & process"}
+                </button>
+              )}
+              <button className="btn" type="button" onClick={cancelImport}>Cancel</button>
+            </div>
+            {error && <p role="alert" className="text-sm text-[var(--clay)]">{error}</p>}
+            {slow && <p className="text-sm text-[var(--muted)]">Waiting for the server to confirm your import…</p>}
+          </div>
+        )}
+      </fieldset>
     </div>
   );
 }

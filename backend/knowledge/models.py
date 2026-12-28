@@ -263,3 +263,18 @@ class UsageEvent(models.Model):
 
     def __str__(self) -> str:
         return f"{self.action} by {self.user_id}"
+
+
+class SummaryCost(models.Model):
+    """One approved estimate per job. Keep the receipt if the file is removed."""
+
+    id = models.UUIDField(primary_key=True, editable=False)
+    job = models.OneToOneField(ProcessingJob, null=True, on_delete=models.SET_NULL, related_name="cost")
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+    approved_at = models.DateTimeField(auto_now_add=True)
+    model = models.CharField(max_length=120)
+    estimate = models.JSONField()
+    recorded_calls = models.PositiveIntegerField(default=0)
+    recorded_input = models.PositiveIntegerField(default=0)
+    recorded_output = models.PositiveIntegerField(default=0)
+    recorded_usd = models.DecimalField(max_digits=15, decimal_places=9, default=0)
